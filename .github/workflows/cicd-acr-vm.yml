@@ -1,0 +1,87 @@
+name: Build to ACR and Deploy to Azure VM
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build & Push Images to ACR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Azure Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build and push vote
+        uses: docker/build-push-action@v6
+        with:
+          context: ./vote
+          push: true
+          tags: |
+            ${{ secrets.ACR_LOGIN_SERVER }}/voting-app-vote:latest
+            ${{ secrets.ACR_LOGIN_SERVER }}/voting-app-vote:${{ github.sha }}
+
+      - name: Build and push result
+        uses: docker/build-push-action@v6
+        with:
+          context: ./result
+          push: true
+          tags: |
+            ${{ secrets.ACR_LOGIN_SERVER }}/voting-app-result:latest
+            ${{ secrets.ACR_LOGIN_SERVER }}/voting-app-result:${{ github.sha }}
+
+      - name: Build and push worker
+        uses: docker/build-push-action@v6
+        with:
+          context: ./worker
+          push: true
+          tags: |
+            ${{ secrets.ACR_LOGIN_SERVER }}/voting-app-worker:latest
+            ${{ secrets.ACR_LOGIN_SERVER }}/voting-app-worker:${{ github.sha }}
+
+  deploy:
+    name: Deploy with Docker Compose on Azure VM
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Copy Docker Compose file
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USERNAME }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          source: docker-compose.yml
+          target: ~/voting-app-deploy
+
+      - name: Deploy application
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USERNAME }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          envs: ACR_LOGIN_SERVER,ACR_USERNAME,ACR_PASSWORD
+          script: |
+            set -e
+            cd ~/voting-app-deploy
+            printf '%s\n' "$ACR_PASSWORD" | sudo docker login "$ACR_LOGIN_SERVER" -u "$ACR_USERNAME" --password-stdin
+            printf 'ACR_LOGIN_SERVER=%s\n' "$ACR_LOGIN_SERVER" > .env
+            sudo docker compose pull
+            sudo docker compose up -d
+            sudo docker compose ps
